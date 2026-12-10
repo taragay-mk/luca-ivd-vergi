@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "luca-ivd-vergi"
+version = "1.1.0"
+description = "İVD vergi ödeme makbuzu PDF ve ZIP dosyalarından Luca MMP 14 sütunlu Ödeme ve Tahakkuk fişi Excel dosyaları üreten çevrimdışı CLI aracı."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "Ahmetcan Tekince" }]
+keywords = ["luca", "ivd", "vergi", "mtv", "muhasebe", "pdf", "excel", "turkey", "accounting"]
+dependencies = [
+    "openpyxl>=3.1.0",
+    "pandas>=2.0.0",
+    "pdfplumber>=0.11.0",
+    "xlsxwriter>=3.2.0",
+    "rich>=13.0.0",
+]
+
+[project.scripts]
+luca-ivd-vergi = "luca_ivd_vergi.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.7.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/luca_ivd_vergi"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
