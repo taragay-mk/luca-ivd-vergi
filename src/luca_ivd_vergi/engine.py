@@ -152,8 +152,13 @@ def create_luca_excel(
     fis_aciklama = "VERGİ TAHAKKUK FİŞİ" if is_tahakkuk else "VERGİ ÖDEME FİŞİ"
     toplam_borc = 0.0
     toplam_alacak = 0.0
+    tarih_fis_no: dict[str, int] = {}
 
     for r, satir in enumerate(satirlar, start=1):
+        if satir.tarih not in tarih_fis_no:
+            tarih_fis_no[satir.tarih] = len(tarih_fis_no) + 1
+        fis_no = tarih_fis_no[satir.tarih]
+
         if len(satir.evrak_no) > 15:
             log.warning("Evrak no kısaltıldı: %s", satir.evrak_no)
         evrak = satir.evrak_no[:15]
@@ -162,7 +167,7 @@ def create_luca_excel(
         borc_val = satir.tutar if is_borc else ""
         alacak_val = "" if is_borc else satir.tutar
 
-        ws.write(r, 0, "", fmt_normal)
+        ws.write(r, 0, fis_no, fmt_normal)
         ws.write(r, 1, satir.tarih, fmt_normal)
         ws.write(r, 2, fis_aciklama, fmt_normal)
         ws.write(r, 3, satir.hesap_kodu, fmt_normal)
