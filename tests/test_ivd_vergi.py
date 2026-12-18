@@ -8,7 +8,12 @@ import pandas as pd
 
 from luca_ivd_vergi.config import load_config
 from luca_ivd_vergi.engine import create_luca_excel, satirlari_olustur
-from luca_ivd_vergi.parser import load_vehicle_types, normalize_plaka, parse_amount
+from luca_ivd_vergi.parser import (
+    extract_records_from_stream,
+    load_vehicle_types,
+    normalize_plaka,
+    parse_amount,
+)
 
 
 def test_helpers() -> None:
@@ -76,3 +81,67 @@ def test_satirlari_olustur_and_excel_balanced(tmp_path: Path) -> None:
     tb, ta = create_luca_excel(tmp_path / "tahakkuk.xlsx", tahakkuk, is_tahakkuk=True)
     assert ob == oa == 3000.0
     assert tb == ta == 3000.0
+
+
+def test_extract_records_multipage_and_unmapped_code_warning(monkeypatch, caplog) -> None:
+    class _FakePage:
+        def __init__(self, text: str, tables: list) -> None:
+            self._text = text
+            self._tables = tables
+
+        def extract_text(self) -> str:
+            return self._text
+
+        def extract_tables(self) -> list:
+            return self._tables
+
+    class _FakePDF:
+        pages = [
+            _FakePage(
+                "Ödeme Tarihi: 20.01.2026\n202601-XYZ999\nToplam #1.500,00#",
+                [
+                    [
+                        ["Vergi Türü", "Tutar"],
+                        ["1047 DAMGA VERGISI", "500,00 TL"],
+                        ["TOPLAM", "1.500,00 TL"],
+                    ]
+                ],
+            ),
+            _FakePage(
+                "",
+                [
+                    [
+                        ["Tax Type", "Amount"],
+                        ["9999 OZEL HARC", "1.000,00 TL"],
+                    ]
+                ],
+            ),
+        ]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+    monkeypatch.setattr("luca_ivd_vergi.parser.pdfplumber.open", lambda *_a, **_k: _FakePDF())
+    recs = extract_records_from_stream(b"%PDF-fake", "multi.pdf")
+    assert [(r.vergi_kodu, r.tutar) for r in recs] == [("1047", 500.0), ("9999", 1000.0)]
+
+    df = pd.DataFrame(
+        [
+            {
+                "Tarih": r.tarih,
+                "Evrak No": r.evrak_no,
+                "Vergi Kodu": r.vergi_kodu,
+                "Vergi Adı": r.vergi_adi,
+                "Plaka": r.plaka,
+                "Tutar": r.tutar,
+            }
+            for r in recs
+        ]
+    )
+    with caplog.at_level("WARNING"):
+        odeme, _, _ = satirlari_olustur(df, {}, load_config())
+    assert any(s.hesap_kodu == "360.XX.XX" for s in odeme)
+    assert "Tanımsız vergi kodu 9999" in caplog.text

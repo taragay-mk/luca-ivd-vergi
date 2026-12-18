@@ -43,6 +43,17 @@ class IslemSatiri:
     borc_alacak: str  # "B" veya "A"
 
 
+def _resolve_hesap_kodu(config: VergiConfig, code: str, name: str) -> str:
+    if code not in config.hesap_kodlari:
+        log.warning(
+            "Tanımsız vergi kodu %s (%s) — '360.XX.XX' kullanıldı; --config ile tanımlayın.",
+            code,
+            name,
+        )
+        return "360.XX.XX"
+    return config.hesap_kodlari[code]
+
+
 def _sort_key(satir: IslemSatiri) -> str:
     """dd.mm.yyyy -> yyyy-mm-dd; boş tarih en sona gönderilir."""
     if not satir.tarih:
@@ -91,7 +102,7 @@ def satirlari_olustur(
             gunluk_odemeler[tarih] += amount
 
         elif code in config.tahakkuk_borc_hesaplari:
-            odv = config.hesap_kodlari.get(code, "360.XX.XX")
+            odv = _resolve_hesap_kodu(config, code, name)
             gider = config.tahakkuk_borc_hesaplari[code]
             tahakkuk.extend(
                 [
@@ -103,7 +114,7 @@ def satirlari_olustur(
             gunluk_odemeler[tarih] += amount
 
         else:
-            borc_hesap = config.hesap_kodlari.get(code, "360.XX.XX")
+            borc_hesap = _resolve_hesap_kodu(config, code, name)
             detay = (
                 f"{plate} PLAKALI ARAÇ {name} (KKEG) ÖDEMESİ"
                 if code in {"9050", "9085"}

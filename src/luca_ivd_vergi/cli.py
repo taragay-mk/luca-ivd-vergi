@@ -16,7 +16,7 @@ from luca_ivd_vergi.engine import create_luca_excel, satirlari_olustur
 from luca_ivd_vergi.parser import (
     VergiKaydi,
     load_vehicle_types,
-    read_record_from_pdf,
+    read_records_from_pdf,
     read_records_from_zip,
 )
 
@@ -102,9 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     for zp in zip_files:
         tum_kayitlar.extend(read_records_from_zip(zp))
     for pp in pdf_files:
-        rec = read_record_from_pdf(pp)
-        if rec is not None:
-            tum_kayitlar.append(rec)
+        tum_kayitlar.extend(read_records_from_pdf(pp))
 
     if not tum_kayitlar:
         console.print("[red]Geçerli vergi makbuzu verisi bulunamadı.[/red]")
@@ -167,6 +165,19 @@ def main(argv: list[str] | None = None) -> int:
         lines.append(
             f"[yellow]⚠ Listede bulunmayan plakalar (Binek/KKEG alındı):[/yellow] "
             f"{', '.join(unmatched)}"
+        )
+
+    unmapped_codes = sorted(
+        {
+            f"{r['Vergi Kodu']} ({r['Vergi Adı']})"
+            for _, r in summary_df.iterrows()
+            if str(r["Vergi Kodu"]) not in config.hesap_kodlari
+        }
+    )
+    if unmapped_codes:
+        lines.append(
+            "[red]⚠ Tanımsız vergi kodları ('360.XX.XX' atandı — "
+            f"--config ile tanımlayın):[/red] {', '.join(unmapped_codes)}"
         )
 
     console.print(Panel("\n".join(lines), title="Luca İVD Vergi Fişi Özeti", border_style="blue"))
