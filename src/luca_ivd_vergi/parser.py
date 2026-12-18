@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import csv
 import io
 import logging
+import math
 import re
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import pdfplumber
+from openpyxl import load_workbook
 
 log = logging.getLogger(__name__)
 
@@ -66,60 +68,96 @@ def parse_amount(text: str) -> float:
     return max(candidates) if candidates else 0.0
 
 
-def _read_table_file(path: Path) -> pd.DataFrame | None:
+def _is_missing(val: Any) -> bool:
+    return val is None or (isinstance(val, float) and math.isnan(val))
+
+
+def _check_xls_unsupported(path: Path) -> None:
+    if path.suffix.lower() == ".xls":
+        raise ValueError(
+            f"Eski .xls formatı desteklenmiyor ({path.name}). "
+            "Lütfen dosyayı Excel veya LibreOffice ile .xlsx formatına çevirin."
+        )
+
+
+def _read_table_file(path: Path) -> list[list[Any]] | None:
+    _check_xls_unsupported(path)
     if path.suffix.lower() == ".csv":
         for enc in ("utf-8-sig", "utf-8", "windows-1254", "latin-1"):
             try:
-                return pd.read_csv(path, sep=None, engine="python", encoding=enc, dtype=str)
+                text = path.read_text(encoding=enc)
             except UnicodeDecodeError:
                 continue
+            sample = text[:4096]
+            first_line = sample.splitlines()[0] if sample.splitlines() else ""
+            try:
+                dialect = csv.Sniffer().sniff(sample, delimiters=";,\t|")
+                delimiter = dialect.delimiter
+            except csv.Error:
+                delimiter = ";" if ";" in first_line else ","
+            return list(csv.reader(io.StringIO(text), delimiter=delimiter))
         log.error("CSV dosyası desteklenen kodlamalarla okunamadı: %s", path.name)
         return None
-    return pd.read_excel(path, dtype=object)
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        if ws is None:
+            return []
+        return [list(row) for row in ws.iter_rows(values_only=True)]
+    finally:
+        wb.close()
 
 
 def _norm_col(val: Any) -> str:
-    return re.sub(r"\s+", " ", str(val or "").strip().lower())
+    return re.sub(r"\s+", " ", "" if _is_missing(val) else str(val).strip().lower())
 
 
-def _parse_simple_plate_df(df: pd.DataFrame) -> dict[str, str] | None:
+def _parse_simple_plate_rows(rows: list[list[Any]]) -> dict[str, str] | None:
     """Basit 2+ sütunlu (Plaka, Tür) tablosunu kontrol eder ve okur."""
-    plaka_col = next((c for c in df.columns if _norm_col(c) in _PLAKA_COL_ALIASES), None)
-    tur_col = next((c for c in df.columns if _norm_col(c) in _TUR_COL_ALIASES), None)
-    if plaka_col is None or tur_col is None:
+    if not rows:
+        return None
+    headers = rows[0]
+    plaka_idx = next((i for i, c in enumerate(headers) if _norm_col(c) in _PLAKA_COL_ALIASES), None)
+    tur_idx = next((i for i, c in enumerate(headers) if _norm_col(c) in _TUR_COL_ALIASES), None)
+    if plaka_idx is None or tur_idx is None:
         return None
 
     result: dict[str, str] = {}
-    for _, row in df.iterrows():
-        plaka = normalize_plaka(str(row[plaka_col] or ""))
+    for row in rows[1:]:
+        raw_plaka = row[plaka_idx] if plaka_idx < len(row) else None
+        raw_tur = row[tur_idx] if tur_idx < len(row) else None
+        plaka = normalize_plaka("" if _is_missing(raw_plaka) else str(raw_plaka))
         if not plaka or plaka == "NAN":
             continue
-        tur = _normalize_tur(str(row[tur_col] or ""))
+        tur = _normalize_tur("" if _is_missing(raw_tur) else str(raw_tur))
         if tur != "Bilinmiyor":
             result[plaka] = tur
     return result
 
 
-def _parse_luca_fixed_assets_df(
-    df_raw: pd.DataFrame, binek_onekleri: tuple[str, ...]
+def _parse_luca_fixed_assets_rows(
+    raw_rows: list[list[Any]], binek_onekleri: tuple[str, ...]
 ) -> dict[str, str]:
     """Luca Sabit Kıymet Listesi (başlık satırı 0 veya 1'de olabilir) içinden plakaları okur."""
-    df = df_raw
-    cols_norm = [_norm_col(c) for c in df.columns]
+    if not raw_rows:
+        return {}
+    data_rows = raw_rows[1:]
+    cols_norm = [_norm_col(c) for c in raw_rows[0]]
     if "kodu" not in cols_norm:
-        for idx in range(min(5, len(df_raw))):
-            row_vals = [_norm_col(v) for v in df_raw.iloc[idx].values]
+        for idx in range(1, min(6, len(raw_rows))):
+            row_vals = [_norm_col(v) for v in raw_rows[idx]]
             if "kodu" in row_vals:
-                df = df_raw.iloc[idx + 1 :].copy()
-                df.columns = list(df_raw.iloc[idx].values)
+                data_rows = raw_rows[idx + 1 :]
                 break
 
     plate_dict: dict[str, str] = {}
-    for _, row in df.iterrows():
-        hesap_kodu = str(row.iloc[0] or "").strip()
+    for row in data_rows:
+        if not row:
+            continue
+        hesap_kodu = "" if _is_missing(row[0]) else str(row[0]).strip()
         if not hesap_kodu.startswith("254"):
             continue
-        row_str = " ".join(row.fillna("").astype(str)).upper()
+        row_str = " ".join("" if _is_missing(v) else str(v) for v in row).upper()
         m = PLAKA_RE.search(row_str)
         if not m:
             continue
@@ -141,7 +179,7 @@ def _discover_vehicle_file(folder: Path) -> Path | None:
         for f in folder.iterdir()
         if f.is_file()
         and f.name.lower().startswith("sabit_kiymet_listesi")
-        and f.suffix.lower() in (".xlsx", ".xls", ".csv")
+        and f.suffix.lower() in (".xlsx", ".csv")
     )
     return asset_files[0] if asset_files else None
 
@@ -159,15 +197,16 @@ def load_vehicle_types(
 
     target = vehicle_file if vehicle_file is not None else _discover_vehicle_file(folder)
     if target is not None and target.is_file():
+        _check_xls_unsupported(target)
         try:
-            df = _read_table_file(target)
-            if df is not None:
-                simple = _parse_simple_plate_df(df)
+            rows = _read_table_file(target)
+            if rows is not None:
+                simple = _parse_simple_plate_rows(rows)
                 if simple is not None:
                     plate_dict.update(simple)
                     source_label = f"Basit Plaka Listesi ({target.name})"
                 else:
-                    plate_dict.update(_parse_luca_fixed_assets_df(df, binek_onekleri))
+                    plate_dict.update(_parse_luca_fixed_assets_rows(rows, binek_onekleri))
                     source_label = f"Luca Sabit Kıymet ({target.name})"
                 log.info("%s yüklendi (%d plaka).", source_label, len(plate_dict))
         except Exception as exc:

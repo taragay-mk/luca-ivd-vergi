@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+from collections import defaultdict
 from pathlib import Path
 
-import pandas as pd
 from rich.console import Console
 from rich.panel import Panel
 
@@ -108,27 +108,24 @@ def main(argv: list[str] | None = None) -> int:
         console.print("[red]Geçerli vergi makbuzu verisi bulunamadı.[/red]")
         return 1
 
-    df = pd.DataFrame(
-        [
-            {
-                "Tarih": k.tarih,
-                "Evrak No": k.evrak_no,
-                "Vergi Kodu": k.vergi_kodu,
-                "Vergi Adı": k.vergi_adi,
-                "Plaka": k.plaka,
-                "Tutar": k.tutar,
-            }
-            for k in tum_kayitlar
-        ]
-    )
+    grouped: dict[tuple[str, str, str, str, str], float] = defaultdict(float)
+    for k in tum_kayitlar:
+        grouped[(k.tarih, k.evrak_no, k.vergi_kodu, k.vergi_adi, k.plaka)] += k.tutar
 
-    summary_df = df.groupby(
-        ["Tarih", "Evrak No", "Vergi Kodu", "Vergi Adı", "Plaka"],
-        as_index=False,
-    )["Tutar"].sum()
+    summary_rows = [
+        {
+            "Tarih": key[0],
+            "Evrak No": key[1],
+            "Vergi Kodu": key[2],
+            "Vergi Adı": key[3],
+            "Plaka": key[4],
+            "Tutar": tutar,
+        }
+        for key, tutar in sorted(grouped.items())
+    ]
 
     odeme_satirlari, tahakkuk_satirlari, unmatched = satirlari_olustur(
-        summary_df, plaka_turleri, config
+        summary_rows, plaka_turleri, config
     )
 
     odeme_dosyasi = output_dir / "Luca_Odeme_Fisi.xlsx"
@@ -170,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     unmapped_codes = sorted(
         {
             f"{r['Vergi Kodu']} ({r['Vergi Adı']})"
-            for _, r in summary_df.iterrows()
+            for r in summary_rows
             if str(r["Vergi Kodu"]) not in config.hesap_kodlari
         }
     )

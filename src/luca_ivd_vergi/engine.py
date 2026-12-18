@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-import pandas as pd
-import xlsxwriter
+from openpyxl import Workbook
+from openpyxl.styles import Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 from luca_ivd_vergi.config import VergiConfig
 
@@ -63,7 +66,7 @@ def _sort_key(satir: IslemSatiri) -> str:
 
 
 def satirlari_olustur(
-    summary_df: pd.DataFrame,
+    summary_rows: Iterable[Mapping[str, Any]],
     plaka_turleri: dict[str, str],
     config: VergiConfig,
 ) -> tuple[list[IslemSatiri], list[IslemSatiri], list[str]]:
@@ -73,7 +76,7 @@ def satirlari_olustur(
     gunluk_odemeler: dict[str, float] = defaultdict(float)
     unmatched_plates: set[str] = set()
 
-    for _, row in summary_df.iterrows():
+    for row in summary_rows:
         code = str(row["Vergi Kodu"])
         name = str(row["Vergi Adı"])
         plate = str(row["Plaka"])
@@ -149,23 +152,31 @@ def create_luca_excel(
 ) -> tuple[float, float]:
     """Luca MMP 14 sütunlu fiş aktarım Excel dosyasını yazar."""
     dosya_yolu.parent.mkdir(parents=True, exist_ok=True)
-    workbook = xlsxwriter.Workbook(str(dosya_yolu))
-    ws = workbook.add_worksheet("Sayfa1")
+    workbook = Workbook()
+    ws = workbook.active
+    assert ws is not None
+    ws.title = "Sayfa1"
 
-    fmt_header = workbook.add_format({"bold": True, "bg_color": "#E0E0E0", "border": 1})
-    fmt_normal = workbook.add_format({"border": 1})
-    fmt_para = workbook.add_format({"num_format": "#,##0.00", "border": 1})
+    thin = Side(style="thin")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    header_font = Font(bold=True)
+    header_fill = PatternFill("solid", fgColor="E0E0E0")
 
-    for col, (baslik, genislik) in enumerate(zip(BASLIKLAR, SUTUN_GENISLIKLER, strict=True)):
-        ws.write(0, col, baslik, fmt_header)
-        ws.set_column(col, col, genislik)
+    for col_idx, (baslik, genislik) in enumerate(
+        zip(BASLIKLAR, SUTUN_GENISLIKLER, strict=True), start=1
+    ):
+        cell = ws.cell(row=1, column=col_idx, value=baslik)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.border = border
+        ws.column_dimensions[get_column_letter(col_idx)].width = genislik
 
     fis_aciklama = "VERGİ TAHAKKUK FİŞİ" if is_tahakkuk else "VERGİ ÖDEME FİŞİ"
     toplam_borc = 0.0
     toplam_alacak = 0.0
     tarih_fis_no: dict[str, int] = {}
 
-    for r, satir in enumerate(satirlar, start=1):
+    for r, satir in enumerate(satirlar, start=2):
         if satir.tarih not in tarih_fis_no:
             tarih_fis_no[satir.tarih] = len(tarih_fis_no) + 1
         fis_no = tarih_fis_no[satir.tarih]
@@ -175,28 +186,35 @@ def create_luca_excel(
         evrak = satir.evrak_no[:15]
 
         is_borc = satir.borc_alacak == "B"
-        borc_val = satir.tutar if is_borc else ""
-        alacak_val = "" if is_borc else satir.tutar
+        borc_val: float | str = satir.tutar if is_borc else ""
+        alacak_val: float | str = "" if is_borc else satir.tutar
 
-        ws.write(r, 0, fis_no, fmt_normal)
-        ws.write(r, 1, satir.tarih, fmt_normal)
-        ws.write(r, 2, fis_aciklama, fmt_normal)
-        ws.write(r, 3, satir.hesap_kodu, fmt_normal)
-        ws.write(r, 4, evrak, fmt_normal)
-        ws.write(r, 5, satir.tarih, fmt_normal)
-        ws.write(r, 6, satir.aciklama, fmt_normal)
-        ws.write(r, 7, borc_val, fmt_para if is_borc else fmt_normal)
-        ws.write(r, 8, alacak_val, fmt_normal if is_borc else fmt_para)
-        ws.write(r, 9, "", fmt_normal)
-        ws.write(r, 10, "MF", fmt_normal)
-        ws.write(r, 11, "", fmt_normal)
-        ws.write(r, 12, "", fmt_normal)
-        ws.write(r, 13, "", fmt_normal)
+        values = [
+            fis_no,
+            satir.tarih,
+            fis_aciklama,
+            satir.hesap_kodu,
+            evrak,
+            satir.tarih,
+            satir.aciklama,
+            borc_val,
+            alacak_val,
+            "",
+            "MF",
+            "",
+            "",
+            "",
+        ]
+        for col_idx, val in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=col_idx, value=val)
+            cell.border = border
+            if (col_idx == 8 and is_borc) or (col_idx == 9 and not is_borc):
+                cell.number_format = "#,##0.00"
 
         if is_borc:
             toplam_borc += satir.tutar
         else:
             toplam_alacak += satir.tutar
 
-    workbook.close()
+    workbook.save(dosya_yolu)
     return toplam_borc, toplam_alacak
